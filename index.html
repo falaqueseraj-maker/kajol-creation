@@ -5898,7 +5898,37 @@
 
     async function loadSellerProductsFromDatabase(showError = false) {
       const isInitialProductLoad = !window.__kajolProductsLoaded;
-      if (isInitialProductLoad) showProductLoadingState();
+
+      /*
+        Show the last successfully loaded seller products immediately.
+        The API is still called in the background so new/updated products
+        from the seller dashboard replace this cache when available.
+      */
+      if (isInitialProductLoad) {
+        let restoredFromCache = false;
+        try {
+          const cachedProducts = JSON.parse(
+            localStorage.getItem("kajolSellerProductsCache") || "[]"
+          );
+          if (Array.isArray(cachedProducts) && cachedProducts.length) {
+            sellerProducts = cachedProducts.map(normalizeSellerProduct);
+            products.length = 0;
+            products.push(...sellerProducts);
+            newProducts.length = 0;
+            newProducts.push(...sellerProducts.filter(product => product.isNew));
+            renderProducts();
+            renderNew();
+            updateCounts();
+            window.__kajolProductsLoaded = true;
+            restoredFromCache = true;
+          }
+        } catch (cacheError) {
+          console.warn("Kajol product cache could not be restored:", cacheError);
+        }
+
+        if (!restoredFromCache) showProductLoadingState();
+      }
+
       try {
         const response = await fetch(PRODUCT_API_BASE_URL, {
           method: "GET",
@@ -5932,6 +5962,16 @@
         newProducts.length = 0;
         newProducts.push(...sellerProducts.filter(product => product.isNew));
 
+        // Keep a small local cache so products appear instantly on the next visit.
+        try {
+          const cacheText = JSON.stringify(sellerProducts);
+          if (cacheText.length <= 3500000) {
+            localStorage.setItem("kajolSellerProductsCache", cacheText);
+          }
+        } catch (cacheError) {
+          console.warn("Kajol product cache could not be saved:", cacheError);
+        }
+
         renderProducts();
         renderNew();
         updateCounts();
@@ -5944,12 +5984,15 @@
       } catch (error) {
         console.error("Product API error:", error);
 
-        // Never bring back the hard-coded products on API failure.
-        sellerProducts = [];
-        products.length = 0;
-        newProducts.length = 0;
-        renderProducts();
-        renderNew();
+        // Keep cached products visible if the API is temporarily slow/offline.
+        // Do not replace a usable cached grid with an empty screen.
+        if (!products.length && !newProducts.length) {
+          sellerProducts = [];
+          products.length = 0;
+          newProducts.length = 0;
+          renderProducts();
+          renderNew();
+        }
         window.__kajolProductsLoaded = true;
 
         if (showError) {
@@ -6908,9 +6951,15 @@
             const orderId =
               Number(notification.orderId);
 
-            const message =
+            const rawMessage =
               notification.message ||
               `Your order #${orderId} was updated.`;
+
+            // Replace the previous brand name in legacy notifications too.
+            const message = String(rawMessage).replace(
+              /Parda\s*House|PardaHouse/gi,
+              "Kajol Creation"
+            );
 
             const status =
               notification.status || "";
